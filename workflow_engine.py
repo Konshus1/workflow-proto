@@ -47,6 +47,8 @@ class WorkflowRun:
     gate_results: dict = field(default_factory=dict)
     merged_to_main: bool = False
     main_has_change: bool = False
+    integration_sha: str = ""                 # integration branch HEAD after the run
+    main_sha: str = ""                        # main branch HEAD after the run
 
 
 def _apply_gate(repo: str, cmd: str) -> str:
@@ -135,4 +137,6 @@ def run(item: WorkItem, repo: str, *, main: str = "main", integration: str = "in
         _git(repo, "cat-file", "-e", f"{main}:{path}", check=False).returncode == 0
         for path in item.files
     )
+    run_.integration_sha = _git(repo, "rev-parse", integration, check=False).stdout.strip()
+    run_.main_sha = _git(repo, "rev-parse", main, check=False).stdout.strip()
     return run_

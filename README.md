@@ -42,11 +42,23 @@ reaches main and every item ends in a known terminal state.
 - `work_queue.py` / `test_work_queue.py` — stage 1-2: deterministic prioritization (priority desc,
   ident tiebreak) over a real batch; a mixed batch resolves each item independently (good merges,
   bad rejected), and the ordering + per-item logs replay identically.
+- `closeout.py` / `test_closeout.py` — worker close-out: an **immutable** single-member
+  `cohort_accepted` record in the fleet's shape (`integration_branch_sha`, member verdicts,
+  ralph-run-tests results, `sign_off`/hold, `authority_class`, `cross_cut_findings`). Cohort-of-one
+  ⇒ empty cross-cut. Accepted runs sign off with real shas; rejected runs hold. Composes with the
+  fleet workflow engine (#4818/#4819) rather than duplicating it.
 
 ## Run
 
 ```
-python -m pytest -q       # 31 tests: 13 pure + 5 real-git e2e + 8 replication + 5 queue
+python -m pytest -q       # 38 tests: 13 pure + 5 e2e + 8 replication + 5 queue + 7 closeout
+```
+
+## The full arc (all real, all in-sandbox)
+
+```
+request → host validate → host execute → prioritize → queue → dispatch
+   → work + REAL pytest gate → merge-integration + REAL pytest gate → main → close-out record
 ```
 
 ## Honesty notes
