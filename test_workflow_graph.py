@@ -87,27 +87,44 @@ class GraphPropertyTest(unittest.TestCase):
             self.assertEqual(len(seq), len(set(seq)), f"cycle in path: {seq}")
 
     def test_gate_unbypassable_to_main(self):
-        # Every path that reaches main passed BOTH gates; every path that didn't, never reaches main.
+        # Every path that reaches main passed BOTH test gates AND got an auto sign-off; every path
+        # that didn't reach main ends in a non-merge terminal.
         for seq, gates in _all_paths():
             if wg.MAIN in seq:
                 self.assertEqual(gates.get("WORKING"), wg.PASS, f"reached main without work pass: {seq}")
                 self.assertEqual(gates.get("MERGED_TO_INTEGRATION"), wg.PASS,
                                  f"reached main without integration pass: {seq}")
+                self.assertEqual(gates.get("AWAITING_SIGNOFF"), wg.AUTO,
+                                 f"reached main without an auto sign-off: {seq}")
             else:
-                # any non-pass gate => rejected, never merged
-                self.assertEqual(seq[-1], "CLOSED_REJECTED", f"blocked path didn't reject: {seq}")
+                self.assertIn(seq[-1], ("CLOSED_REJECTED", "ESCALATED"), f"blocked path bad terminal: {seq}")
+
+    def test_escalation_never_reaches_main(self):
+        # THE HUMAN GATE as a graph property: any path that escalates ends ESCALATED, never main.
+        for seq, gates in _all_paths():
+            if gates.get("AWAITING_SIGNOFF") == wg.ESCALATE:
+                self.assertNotIn(wg.MAIN, seq, f"escalation reached main: {seq}")
+                self.assertEqual(seq[-1], "ESCALATED")
 
 
 class WalkTest(unittest.TestCase):
     """Layer 3 — end-to-end deterministic walks (happy path, gate blocks, replay)."""
 
     def test_happy_path_reaches_main_and_closes(self):
-        log = wg.walk(lambda stage: wg.PASS)  # every gate passes
+        # every test gate passes, reversible -> auto sign-off.
+        log = wg.walk(lambda s: wg.AUTO if s == "AWAITING_SIGNOFF" else wg.PASS)
         self.assertEqual(log[0], wg.ENTRY)
         self.assertEqual(log[-1], "CLOSED")
         for expected in ("QUEUED", "DISPATCHED", "WORKING", "VALIDATED",
-                         "MERGED_TO_INTEGRATION", "MERGED_TO_MAIN"):
+                         "MERGED_TO_INTEGRATION", "AWAITING_SIGNOFF", "MERGED_TO_MAIN"):
             self.assertIn(expected, log)
+
+    def test_escalation_halts_before_main(self):
+        # gates pass but the change escalates -> ends ESCALATED, never merged.
+        log = wg.walk(lambda s: wg.ESCALATE if s == "AWAITING_SIGNOFF" else wg.PASS)
+        self.assertEqual(log[-1], "ESCALATED")
+        self.assertNotIn(wg.MAIN, log)
+        self.assertIn("AWAITING_SIGNOFF", log)
 
     def test_work_failure_blocks_merge(self):
         log = wg.walk(lambda stage: wg.FAIL)
@@ -128,7 +145,7 @@ class WalkTest(unittest.TestCase):
         self.assertIn("VALIDATED", log)  # it did get validated first
 
     def test_replay_is_identical(self):
-        resolver = lambda stage: wg.PASS
+        resolver = lambda s: wg.AUTO if s == "AWAITING_SIGNOFF" else wg.PASS
         self.assertEqual(wg.walk(resolver), wg.walk(resolver))
 
 

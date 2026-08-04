@@ -31,6 +31,8 @@ from __future__ import annotations
 # single source of truth, exactly the "definition creates the graph" property we want to prove.
 
 PASS, FAIL, INCONCLUSIVE, ADVANCE = "pass", "fail", "inconclusive", "advance"
+# the sign-off decision after both test gates pass: auto-sign (reversible) vs escalate to a human.
+AUTO, ESCALATE = "auto", "escalate"
 
 ENTRY = "PRIORITIZED"
 
@@ -41,13 +43,20 @@ TRANSITIONS: dict[str, dict[str, str]] = {
     # gate 1 — the work is validated (ralph-run-tests): only a real pass proceeds.
     "WORKING":                {PASS: "VALIDATED", FAIL: "CLOSED_REJECTED", INCONCLUSIVE: "CLOSED_REJECTED"},
     "VALIDATED":              {ADVANCE: "MERGED_TO_INTEGRATION"},
-    # gate 2 — integration tests on the integration branch: only a real pass reaches main.
-    "MERGED_TO_INTEGRATION":  {PASS: "MERGED_TO_MAIN", FAIL: "CLOSED_REJECTED", INCONCLUSIVE: "CLOSED_REJECTED"},
+    # gate 2 — integration tests on the integration branch: only a real pass advances to sign-off.
+    "MERGED_TO_INTEGRATION":  {PASS: "AWAITING_SIGNOFF", FAIL: "CLOSED_REJECTED", INCONCLUSIVE: "CLOSED_REJECTED"},
+    # THE HUMAN GATE. Machine gates passed, but a prod/billing/external change must be signed off by
+    # a human: escalate -> ESCALATED (terminal, NOT merged). Only an auto-signable (reversible)
+    # change reaches main. This makes "escalation never bypasses the human" a property of the graph.
+    "AWAITING_SIGNOFF":       {AUTO: "MERGED_TO_MAIN", ESCALATE: "ESCALATED"},
     "MERGED_TO_MAIN":         {ADVANCE: "CLOSED"},
 }
 
 # terminals carry no outgoing transition — the walk stops here.
-TERMINAL: frozenset[str] = frozenset({"CLOSED", "CLOSED_REJECTED"})
+#   CLOSED           = merged to main, done.
+#   CLOSED_REJECTED  = a test gate blocked it (rework).
+#   ESCALATED        = passed the machine gates but needs a human sign-off; NOT merged.
+TERMINAL: frozenset[str] = frozenset({"CLOSED", "CLOSED_REJECTED", "ESCALATED"})
 
 # the one stage that means "the change is live on main" — the thing a gate must never be bypassed to reach.
 MAIN = "MERGED_TO_MAIN"

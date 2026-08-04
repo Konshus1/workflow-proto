@@ -15,10 +15,11 @@ its id is a content hash, so a stored record can't be altered without changing i
 Honesty: sign_off means the workflow's gates passed and the change reached main. It does NOT assert
 the change is good in the world — only that it passed real tests and the deterministic pipeline.
 
-Honesty (escalation): `authority_class` is currently a RECORD-level input. The record correctly
-FLAGS a prod/billing/external change as ESCALATED (never machine-accepted), but the engine does not
-yet HALT such an item before merging to main — wiring the graph to stop escalation-class work at an
-ESCALATED terminal (awaiting human sign-off) is a documented follow-on, not done here.
+Escalation is a HARD GATE, not a flag (1557): the graph has an AWAITING_SIGNOFF decision and an
+ESCALATED terminal, and the engine merges to main ONLY on the auto-sign (reversible) path. An
+escalation-class change HALTS at ESCALATED and is never merged — so `sign_off` is read from what the
+engine ACTUALLY did (run.final / merged_to_main), and the human gate cannot be bypassed by a record
+the engine ignores. This record just reports that enforced outcome.
 """
 from __future__ import annotations
 
@@ -31,12 +32,9 @@ import workflow_engine as we
 # sign_off is an ENUM, not a bool (1557): a bool can't tell "held for rework" from "escalated to a
 # human". The fleet auto-merge runner keys on this distinction, and it maps `merged_to_main` ONLY on
 # SIGNED_OFF.
-SIGNED_OFF = "SIGNED_OFF"    # machine gates passed at an auto-signable authority class -> accepted
+SIGNED_OFF = "SIGNED_OFF"    # machine gates passed at an auto-signable authority class -> merged
 HELD = "HELD"                # a gate blocked it -> rework, no human needed
-ESCALATED = "ESCALATED"      # authority class needs a human (prod/billing/external) before it counts
-
-# authority classes that CANNOT be machine-signed — they escalate to Kevin regardless of the gates.
-ESCALATION_CLASSES = frozenset({"prod", "billing", "external"})
+ESCALATED = "ESCALATED"      # passed machine gates but HALTED for a human (prod/billing/external)
 
 
 @dataclass(frozen=True)
@@ -72,15 +70,17 @@ class CohortAccepted:
         return "cohort_accepted:" + hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-def _sign_off(run: we.WorkflowRun, authority_class: str) -> str:
-    """Escalation takes precedence: a prod/billing/external change is ESCALATED even if the machine
-    gates passed — a human signs those. Otherwise SIGNED_OFF iff it merged, else HELD for rework."""
-    if authority_class in ESCALATION_CLASSES:
+def _sign_off(run: we.WorkflowRun) -> str:
+    """Outcome-driven — reads what the engine ACTUALLY did (the halt is now enforced, not a flag):
+    merged -> SIGNED_OFF; halted at the human gate -> ESCALATED; a test gate blocked it -> HELD."""
+    if run.merged_to_main:
+        return SIGNED_OFF
+    if run.final == "ESCALATED":
         return ESCALATED
-    return SIGNED_OFF if run.merged_to_main else HELD
+    return HELD
 
 
-def build_record(run: we.WorkflowRun, *, authority_class: str = "reversible") -> CohortAccepted:
+def build_record(run: we.WorkflowRun) -> CohortAccepted:
     """Build the single-member cohort_accepted record from a completed WorkflowRun."""
     member = {
         "item_id": run.item_id,
@@ -94,8 +94,8 @@ def build_record(run: we.WorkflowRun, *, authority_class: str = "reversible") ->
         integration_branch_sha=run.integration_sha,
         members=(json.dumps(member, sort_keys=True),),   # frozen/hashable
         ralph_run_tests=ralph_run_tests,
-        sign_off=_sign_off(run, authority_class),
-        authority_class=authority_class,
+        sign_off=_sign_off(run),
+        authority_class=run.authority_class,
         cross_cut_findings=(),                            # cohort-of-one: nothing to cross-check
         main_sha=run.main_sha,
     )

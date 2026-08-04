@@ -20,6 +20,10 @@ from dataclasses import dataclass, field
 
 import workflow_graph as wg
 
+# authority classes that CANNOT be machine-signed — they escalate to a human (Kevin) before merge.
+# This is the canonical definition; closeout imports it from here.
+ESCALATION_CLASSES = frozenset({"prod", "billing", "external"})
+
 
 def _git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -34,9 +38,12 @@ class WorkItem:
     ident: str
     description: str
     files: dict            # path -> content, written on the work branch
-    test_cmd: str          # ralph-run-tests stand-in: prints TESTS_RUN=<n>, sets exit code
-    integration_cmd: str   # the integration-branch test
+    test_cmd: str          # the unit/work validation command (real pytest)
+    integration_cmd: str   # the integration-branch test command (real pytest)
     priority: int = 0
+    # "reversible" -> the workflow may auto-sign and merge to main. An escalation class
+    # (prod/billing/external) HALTS at ESCALATED awaiting a human — it never auto-merges.
+    authority_class: str = "reversible"
 
 
 @dataclass
@@ -49,6 +56,7 @@ class WorkflowRun:
     main_has_change: bool = False
     integration_sha: str = ""                 # integration branch HEAD after the run
     main_sha: str = ""                        # main branch HEAD after the run
+    authority_class: str = "reversible"       # carried from the work item
 
 
 def _apply_gate(repo: str, cmd: str) -> str:
@@ -112,14 +120,18 @@ class _Effects:
 def run(item: WorkItem, repo: str, *, main: str = "main", integration: str = "integration") -> WorkflowRun:
     """Drive one work item through the workflow graph against a real git repo."""
     eff = _Effects(repo, item, main, integration)
-    run_ = WorkflowRun(item.ident)
+    run_ = WorkflowRun(item.ident, authority_class=item.authority_class)
 
     stage = wg.ENTRY
     eff.enter(stage)
     run_.log.append(stage)
 
     while not wg.is_terminal(stage):
-        if wg.is_gate(stage):
+        if stage == "AWAITING_SIGNOFF":
+            # THE HUMAN GATE: a reversible change auto-signs; an escalation class HALTS (no merge).
+            result = wg.ESCALATE if item.authority_class in ESCALATION_CLASSES else wg.AUTO
+            run_.gate_results[stage] = result
+        elif wg.is_gate(stage):
             cmd = item.test_cmd if stage == "WORKING" else item.integration_cmd
             result = _apply_gate(repo, cmd)
             run_.gate_results[stage] = result

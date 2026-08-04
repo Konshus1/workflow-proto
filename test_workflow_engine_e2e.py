@@ -86,6 +86,18 @@ class WorkflowEngineE2E(unittest.TestCase):
         self.assertEqual(run.gate_results["WORKING"], "pass")
         self.assertEqual(run.gate_results["MERGED_TO_INTEGRATION"], "fail")
 
+    def test_escalation_class_halts_before_main(self):
+        # gates pass, but authority_class="prod" -> HALTS at ESCALATED, main stays clean (no merge).
+        it = item({"greeting.py": SOURCE, "test_greeting.py": UNIT_PASS})
+        it.authority_class = "prod"
+        run = we.run(it, make_fixture_repo())
+        self.assertEqual(run.final, "ESCALATED")
+        self.assertFalse(run.merged_to_main)
+        self.assertFalse(run.main_has_change, "an escalation-class change must never reach main unsigned")
+        self.assertIn("AWAITING_SIGNOFF", run.log)
+        self.assertNotIn("MERGED_TO_MAIN", run.log)
+        self.assertEqual(run.gate_results["WORKING"], "pass")     # gates DID pass; the halt is authority-based
+
     def test_determinism_same_item_same_log(self):
         files = {"greeting.py": SOURCE, "test_greeting.py": UNIT_PASS}
         r1 = we.run(item(files), make_fixture_repo())

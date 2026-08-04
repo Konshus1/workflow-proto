@@ -16,9 +16,9 @@ from test_workflow_engine_e2e import (
 )
 
 
-def work(files) -> we.WorkItem:
+def work(files, authority="reversible") -> we.WorkItem:
     return we.WorkItem(ident="self-mod", description="d", files=files,
-                       test_cmd=UNIT_CMD, integration_cmd=INTEG_CMD)
+                       test_cmd=UNIT_CMD, integration_cmd=INTEG_CMD, authority_class=authority)
 
 
 def accepted_run() -> we.WorkflowRun:
@@ -51,11 +51,18 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(rec.sign_off, co.HELD)
         self.assertEqual(dict(rec.ralph_run_tests)["MERGED_TO_INTEGRATION"], "fail")
 
-    def test_escalation_class_escalates_even_when_gates_pass(self):
-        # a prod/billing/external change is ESCALATED to a human, never machine-signed.
-        rec = co.build_record(accepted_run(), authority_class="prod")
+    def test_escalation_class_halts_and_escalates(self):
+        # a prod/billing/external change with PASSING gates is HALTED (engine enforcement), never
+        # merged, and the record reads ESCALATED — the human gate is not bypassable by a flag.
+        run = we.run(work({"greeting.py": SOURCE, "test_greeting.py": UNIT_PASS}, authority="prod"),
+                     make_fixture_repo())
+        self.assertEqual(run.final, "ESCALATED")
+        self.assertFalse(run.merged_to_main)                  # HALTED before main
+        self.assertFalse(run.main_has_change)
+        rec = co.build_record(run)
         self.assertEqual(rec.sign_off, co.ESCALATED)
-        self.assertFalse(rec.accepted)                        # merged-to-main maps ONLY on SIGNED_OFF
+        self.assertFalse(rec.accepted)                        # accepted maps ONLY on SIGNED_OFF
+        self.assertEqual(rec.authority_class, "prod")
 
     def test_record_is_immutable_content_hash(self):
         rec = co.build_record(accepted_run())

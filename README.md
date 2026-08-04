@@ -51,15 +51,20 @@ reaches main and every item ends in a known terminal state.
 ## Run
 
 ```
-python -m pytest -q       # 38 tests: 13 pure + 5 e2e + 8 replication + 5 queue + 7 closeout
+python -m pytest -q       # 42 tests: 15 pure + 6 e2e + 8 replication + 5 queue + 8 closeout
 ```
 
 ## The full arc (all real, all in-sandbox)
 
 ```
 request → host validate → host execute → prioritize → queue → dispatch
-   → work + REAL pytest gate → merge-integration + REAL pytest gate → main → close-out record
+   → work + REAL pytest gate → merge-integration + REAL pytest gate
+   → AWAITING_SIGNOFF ─ auto (reversible) → main → close-out record
+                      └ escalate (prod/billing/external) → ESCALATED (halted, never merged)
 ```
+
+The human gate is a HARD graph gate: an escalation-class change is provably unable to reach main
+(proven over every path), and the engine enforces the halt (real-git test: main stays clean).
 
 ## Honesty notes
 
