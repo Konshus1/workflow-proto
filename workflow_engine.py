@@ -1,0 +1,130 @@
+"""The workflow engine — walks the deterministic graph, performing REAL git operations.
+
+This is the sandbox driver that turns the pure ``workflow_graph`` into actual work on a
+throwaway git repo. The graph decides the ROUTE (deterministic); the engine performs the side
+effect for each stage it ENTERS (real branch/merge) and computes each gate result by RUNNING
+the work item's test command under the ralph-run-tests rule:
+
+    PASS iff exit0 AND tests_run > 0.  exit!=0 -> FAIL.  exit0 but 0 tests -> INCONCLUSIVE.
+
+Because the graph proves main is unreachable without BOTH gate passes (see test_workflow_graph),
+the engine can never merge bad work to main: the determinism proof and the real git flow are the
+same guarantee. The test command here is a stand-in for a real suite, but the branching, the
+merges, the gate execution, and the routing are all real.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass, field
+
+import workflow_graph as wg
+
+
+def _git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", repo, *args], capture_output=True, text=True, check=check
+    )
+
+
+@dataclass
+class WorkItem:
+    """A made-up unit of self-modification the workflow will carry (or reject)."""
+
+    ident: str
+    description: str
+    files: dict            # path -> content, written on the work branch
+    test_cmd: str          # ralph-run-tests stand-in: prints TESTS_RUN=<n>, sets exit code
+    integration_cmd: str   # the integration-branch test
+    priority: int = 0
+
+
+@dataclass
+class WorkflowRun:
+    item_id: str
+    log: list = field(default_factory=list)   # the full stage sequence walked
+    final: str = ""                           # terminal stage reached
+    gate_results: dict = field(default_factory=dict)
+    merged_to_main: bool = False
+    main_has_change: bool = False
+
+
+def _apply_gate(repo: str, cmd: str) -> str:
+    """Run ``cmd`` in the repo working tree; map its outcome to a graph result."""
+    p = subprocess.run(["bash", "-c", cmd], cwd=repo, capture_output=True, text=True)
+    m = re.search(r"TESTS_RUN=(\d+)", p.stdout)
+    tests_run = int(m.group(1)) if m else 0
+    if p.returncode != 0:
+        return wg.FAIL
+    if tests_run <= 0:
+        return wg.INCONCLUSIVE
+    return wg.PASS
+
+
+class _Effects:
+    """The real side effect performed when the engine ENTERS a stage."""
+
+    def __init__(self, repo: str, item: WorkItem, main: str, integration: str):
+        self.repo, self.item, self.main, self.integration = repo, item, main, integration
+        self.work = f"work/{item.ident}"
+
+    def enter(self, stage: str) -> None:
+        getattr(self, f"_enter_{stage.lower()}", self._noop)()
+
+    def _noop(self) -> None:
+        pass
+
+    def _enter_working(self) -> None:
+        # branch off main, apply the change, commit — so the WORKING gate tests real code.
+        _git(self.repo, "checkout", "-q", "-b", self.work, self.main)
+        for path, content in self.item.files.items():
+            (self._path(path)).write_text(content)
+            _git(self.repo, "add", path)
+        _git(self.repo, "commit", "-q", "-m", f"work: {self.item.ident}")
+
+    def _enter_merged_to_integration(self) -> None:
+        _git(self.repo, "checkout", "-q", self.integration)
+        _git(self.repo, "merge", "-q", "--no-ff", self.work, "-m",
+             f"integrate: {self.item.ident}")
+
+    def _enter_merged_to_main(self) -> None:
+        _git(self.repo, "checkout", "-q", self.main)
+        _git(self.repo, "merge", "-q", "--no-ff", self.integration, "-m",
+             f"merge to main: {self.item.ident}")
+
+    def _path(self, rel: str):
+        import pathlib
+        p = pathlib.Path(self.repo) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+def run(item: WorkItem, repo: str, *, main: str = "main", integration: str = "integration") -> WorkflowRun:
+    """Drive one work item through the workflow graph against a real git repo."""
+    eff = _Effects(repo, item, main, integration)
+    run_ = WorkflowRun(item.ident)
+
+    stage = wg.ENTRY
+    eff.enter(stage)
+    run_.log.append(stage)
+
+    while not wg.is_terminal(stage):
+        if wg.is_gate(stage):
+            cmd = item.test_cmd if stage == "WORKING" else item.integration_cmd
+            result = _apply_gate(repo, cmd)
+            run_.gate_results[stage] = result
+        else:
+            result = wg.ADVANCE
+        stage = wg.step(stage, result)
+        eff.enter(stage)
+        run_.log.append(stage)
+
+    run_.final = stage
+    run_.merged_to_main = "MERGED_TO_MAIN" in run_.log
+    # ground truth: does main actually contain the change's files?
+    _git(repo, "checkout", "-q", main)
+    run_.main_has_change = all(
+        _git(repo, "cat-file", "-e", f"{main}:{path}", check=False).returncode == 0
+        for path in item.files
+    )
+    return run_
