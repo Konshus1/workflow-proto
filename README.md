@@ -39,11 +39,14 @@ reaches main and every item ends in a known terminal state.
   validation but fails the integration suite is merged to integration but **never to main**.
 - `test_replication_request.py` — the request layer: valid request carries a good change to main;
   unsafe/unknown requests rejected loud; a valid request with bad work is gated out (not merged).
+- `work_queue.py` / `test_work_queue.py` — stage 1-2: deterministic prioritization (priority desc,
+  ident tiebreak) over a real batch; a mixed batch resolves each item independently (good merges,
+  bad rejected), and the ordering + per-item logs replay identically.
 
 ## Run
 
 ```
-python -m pytest -q       # 26 tests: 13 pure + 5 real-git e2e + 8 replication
+python -m pytest -q       # 31 tests: 13 pure + 5 real-git e2e + 8 replication + 5 queue
 ```
 
 ## Honesty notes
