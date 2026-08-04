@@ -24,25 +24,34 @@ reaches main and every item ends in a known terminal state.
   post-work validation and post-integration test (only an explicit `pass` proceeds; `fail` and
   `inconclusive` both route to `CLOSED_REJECTED`).
 - `workflow_engine.py` — walks the graph performing **real git operations** on a throwaway repo.
-  Each gate result is computed by *running* the item's test command under the ralph-run-tests
-  rule: `PASS iff exit0 AND tests_run > 0`.
+  Each gate runs **real pytest** on the real branch and maps its exit code under the
+  ralph-run-tests rule: `PASS iff exit0 AND ≥1 test passed`; pytest exit 5 (0 collected) →
+  `INCONCLUSIVE`; failures/errors → `FAIL`.
+- `replication_request.py` — replication-with-modification: the system *requests* a modified
+  replica (a different loop engine + a self-change to carry). The **host** validates (guest never
+  executes, never gets docker.sock; unknown engine rejected) and then executes. "Request accepted"
+  is deliberately *not* "change merged" — a valid request whose work fails the gates is executed
+  and correctly rejected by the workflow.
 - `test_workflow_graph.py` — layer 1 + 3: pure determinism proofs (transitions total & pure,
   graph terminates, **main is unreachable without passing both gates**, replay-identical).
-- `test_workflow_engine_e2e.py` — layer 2: real branch/merge on a per-test fixture repo. Happy
-  work reaches main; failing / inconclusive work never does; work that passes validation but
-  fails integration is merged to integration but **never to main**.
+- `test_workflow_engine_e2e.py` — layer 2: real branch/merge + real pytest on a per-test fixture
+  repo. Happy work reaches main; failing / inconclusive work never does; work that passes unit
+  validation but fails the integration suite is merged to integration but **never to main**.
+- `test_replication_request.py` — the request layer: valid request carries a good change to main;
+  unsafe/unknown requests rejected loud; a valid request with bad work is gated out (not merged).
 
 ## Run
 
 ```
-python -m pytest -q       # 18 tests: 13 pure + 5 real-git
+python -m pytest -q       # 26 tests: 13 pure + 5 real-git e2e + 8 replication
 ```
 
 ## Honesty notes
 
-- The gate *test command* is a stand-in for a real suite (it prints `TESTS_RUN=<n>` and sets an
-  exit code). The **branching, merges, gate execution, and routing are all real** — only the
-  "suite" is a fixture. Wiring a real `ralph-run-tests` invocation is the obvious next step.
-- This is a prototype. It demonstrates the workflow *definition → graph → deterministic walk*
-  and the unbypassable gate; it is not yet integrated into an AQ container or the replication
-  channel. That integration is a separate, gated step against the real repo.
+- The gates now run **real pytest** on the real branch — not a stand-in. The fixture *project* is
+  a trivial made-up change (a `greeting()` helper), but the branching, merges, test execution, and
+  routing are all real.
+- This is a prototype in a sandbox. It demonstrates the workflow *definition → graph →
+  deterministic walk*, the unbypassable gate, and the replication-request that selects it. It is
+  **not** wired into a live AQ container yet — porting the seam + engine into `autonomy-quest` is a
+  separate, gated step against the real repo.

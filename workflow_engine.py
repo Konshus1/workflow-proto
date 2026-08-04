@@ -9,8 +9,8 @@ the work item's test command under the ralph-run-tests rule:
 
 Because the graph proves main is unreachable without BOTH gate passes (see test_workflow_graph),
 the engine can never merge bad work to main: the determinism proof and the real git flow are the
-same guarantee. The test command here is a stand-in for a real suite, but the branching, the
-merges, the gate execution, and the routing are all real.
+same guarantee. The branching, the merges, the gate execution (real pytest on the real branch),
+and the routing are all real.
 """
 from __future__ import annotations
 
@@ -50,15 +50,23 @@ class WorkflowRun:
 
 
 def _apply_gate(repo: str, cmd: str) -> str:
-    """Run ``cmd`` in the repo working tree; map its outcome to a graph result."""
+    """Run a REAL pytest command in the repo working tree; map its outcome to a graph result.
+
+    The ralph-run-tests rule, over genuine pytest exit codes / summary:
+      - exit 0 AND >=1 test passed -> PASS
+      - exit 5 (pytest collected 0 tests) -> INCONCLUSIVE (a 0-collected run is not green)
+      - anything else (failures, errors, usage) -> FAIL
+
+    This is a real test execution on the real branch — not a stand-in.
+    """
     p = subprocess.run(["bash", "-c", cmd], cwd=repo, capture_output=True, text=True)
-    m = re.search(r"TESTS_RUN=(\d+)", p.stdout)
-    tests_run = int(m.group(1)) if m else 0
-    if p.returncode != 0:
-        return wg.FAIL
-    if tests_run <= 0:
+    out = p.stdout + p.stderr
+    if p.returncode == 5:                    # pytest: no tests collected
         return wg.INCONCLUSIVE
-    return wg.PASS
+    if p.returncode == 0:
+        m = re.search(r"(\d+) passed", out)
+        return wg.PASS if (m and int(m.group(1)) > 0) else wg.INCONCLUSIVE
+    return wg.FAIL                           # failures / errors / usage error
 
 
 class _Effects:
