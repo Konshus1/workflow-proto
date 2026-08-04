@@ -28,7 +28,8 @@ def accepted_run() -> we.WorkflowRun:
 class CloseoutTest(unittest.TestCase):
     def test_accepted_run_signs_off(self):
         rec = co.build_record(accepted_run())
-        self.assertTrue(rec.sign_off)
+        self.assertEqual(rec.sign_off, co.SIGNED_OFF)
+        self.assertTrue(rec.accepted)
         self.assertEqual(len(rec.members), 1)                 # cohort-of-one
         self.assertEqual(rec.cross_cut_findings, ())          # nothing to cross-check
         self.assertTrue(rec.integration_branch_sha)           # real sha captured
@@ -38,7 +39,8 @@ class CloseoutTest(unittest.TestCase):
     def test_rejected_run_holds(self):
         run = we.run(work({"greeting.py": SOURCE, "test_greeting.py": UNIT_FAIL}), make_fixture_repo())
         rec = co.build_record(run)
-        self.assertFalse(rec.sign_off)                        # hold, not accepted
+        self.assertEqual(rec.sign_off, co.HELD)               # held for rework, not accepted
+        self.assertFalse(rec.accepted)
 
     def test_integration_failure_holds_with_real_shas(self):
         run = we.run(
@@ -46,14 +48,20 @@ class CloseoutTest(unittest.TestCase):
             make_fixture_repo(),
         )
         rec = co.build_record(run)
-        self.assertFalse(rec.sign_off)
+        self.assertEqual(rec.sign_off, co.HELD)
         self.assertEqual(dict(rec.ralph_run_tests)["MERGED_TO_INTEGRATION"], "fail")
+
+    def test_escalation_class_escalates_even_when_gates_pass(self):
+        # a prod/billing/external change is ESCALATED to a human, never machine-signed.
+        rec = co.build_record(accepted_run(), authority_class="prod")
+        self.assertEqual(rec.sign_off, co.ESCALATED)
+        self.assertFalse(rec.accepted)                        # merged-to-main maps ONLY on SIGNED_OFF
 
     def test_record_is_immutable_content_hash(self):
         rec = co.build_record(accepted_run())
         self.assertTrue(rec.record_id().startswith("cohort_accepted:"))
         with self.assertRaises(Exception):                    # frozen dataclass
-            rec.sign_off = False  # type: ignore[misc]
+            rec.sign_off = co.HELD  # type: ignore[misc]
 
     def test_record_id_is_deterministic_for_same_content(self):
         run = accepted_run()
@@ -69,7 +77,8 @@ class CloseoutTest(unittest.TestCase):
             work_item=work({"greeting.py": SOURCE, "test_greeting.py": UNIT_PASS}),
         )
         rec = co.build_record(rr.execute_on_host(req, make_fixture_repo()))
-        self.assertTrue(rec.sign_off)
+        self.assertEqual(rec.sign_off, co.SIGNED_OFF)
+        self.assertTrue(rec.accepted)
 
 
 if __name__ == "__main__":
